@@ -5,6 +5,10 @@ depth_anything:
     encoder: vits
     device : 'cuda:0'
     max_depth: 2.5
+    confidence_gradient_alpha: 8.0
+    confidence_temporal_alpha: 4.0
+    confidence_min: 0.05
     # ROS topic configuration
     image_topic: /image_rect
     depth_image_topic : /depth
+    confidence_image_topic: /dav2/confidence

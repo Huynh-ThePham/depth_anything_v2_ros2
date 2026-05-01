@@ -1,0 +1,13 @@
+depth_anything:
+  ros__parameters:
+    model_file: ''
+    encoder: vits
+    device: 'cuda:0'
+    max_depth: 20.0
+    confidence_gradient_alpha: 8.0
+    confidence_temporal_alpha: 4.0
+    confidence_min: 0.05
+    image_topic: /cam0/image_raw
+    depth_image_topic: /dav2/depth
+    confidence_image_topic: /dav2/confidence
+    metrics_file: ''

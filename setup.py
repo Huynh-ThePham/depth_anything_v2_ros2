@@ -42,7 +42,9 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            'depth_anything_v2_ros2 = depth_anything_v2_ros2.depth_anything_v2_ros2:main'
+            'depth_anything_v2_ros2 = depth_anything_v2_ros2.depth_anything_v2_ros2:main',
+            'dav2_cache_from_bag = depth_anything_v2_ros2.cache_from_bag:main',
+            'dav2_cache_publisher = depth_anything_v2_ros2.cache_publisher:main',
         ],
     },
 )
