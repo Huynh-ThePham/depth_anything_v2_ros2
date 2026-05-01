@@ -18,6 +18,8 @@
 
 
 # Python
+import csv
+from pathlib import Path
 import time
 import numpy as np
 import torch
@@ -32,6 +34,7 @@ from sensor_msgs.msg import Image
 
 # DepthAnything V2
 from depth_anything_v2.metric_depth.depth_anything_v2.dpt import DepthAnythingV2
+from depth_anything_v2_ros2.confidence import compute_depth_confidence
 
 
 class DepthAnythingROS(Node):
@@ -75,6 +78,9 @@ class DepthAnythingROS(Node):
     def __init__(self):
         super().__init__('depth_anything')
         self.bridge = CvBridge()
+        self.metrics_writer = None
+        self.metrics_file_handle = None
+        self.prev_depth = None
 
         # Get parameters
         self.get_params()
@@ -112,10 +118,22 @@ class DepthAnythingROS(Node):
             depth=1)
         self.depth_image_pub = self.create_publisher(
             Image, self.depth_image_topic, sensor_qos_profile)
+        self.confidence_image_pub = self.create_publisher(
+            Image, self.confidence_image_topic, sensor_qos_profile)
 
         # Create subscribers
         self.image_sub = self.create_subscription(
             Image, self.image_topic, self.image_callback, sensor_qos_profile)
+
+        if self.metrics_file:
+            metrics_path = Path(self.metrics_file).expanduser()
+            metrics_path.parent.mkdir(parents=True, exist_ok=True)
+            self.metrics_file_handle = metrics_path.open('w', newline='')
+            self.metrics_writer = csv.writer(self.metrics_file_handle)
+            self.metrics_writer.writerow([
+                'timestamp', 'width', 'height', 'encoder', 'device',
+                'max_depth', 'inference_ms', 'confidence_mean', 'confidence_min'
+            ])
 
     def get_params(self) -> None:
         """Get the parameters from the parameter server.
@@ -132,6 +150,12 @@ class DepthAnythingROS(Node):
             'depth_image_topic').get_parameter_value().string_value
         self.get_logger().info(
             f'The parameter depth_image_topic is set to: [{self.depth_image_topic}]')
+
+        self.declare_parameter('confidence_image_topic', '/dav2/confidence')
+        self.confidence_image_topic = self.get_parameter(
+            'confidence_image_topic').get_parameter_value().string_value
+        self.get_logger().info(
+            f'The parameter confidence_image_topic is set to: [{self.confidence_image_topic}]')
 
         self.declare_parameter('device', 'cuda:0')
         self.device = self.get_parameter(
@@ -156,6 +180,31 @@ class DepthAnythingROS(Node):
             'max_depth').get_parameter_value().double_value
         self.get_logger().info(
             f'The parameter max_depth is set to: [{self.max_depth}]')
+
+        self.declare_parameter('confidence_gradient_alpha', 8.0)
+        self.confidence_gradient_alpha = self.get_parameter(
+            'confidence_gradient_alpha').get_parameter_value().double_value
+        self.get_logger().info(
+            f'The parameter confidence_gradient_alpha is set to: [{self.confidence_gradient_alpha}]')
+
+        self.declare_parameter('confidence_temporal_alpha', 4.0)
+        self.confidence_temporal_alpha = self.get_parameter(
+            'confidence_temporal_alpha').get_parameter_value().double_value
+        self.get_logger().info(
+            f'The parameter confidence_temporal_alpha is set to: [{self.confidence_temporal_alpha}]')
+
+        self.declare_parameter('confidence_min', 0.05)
+        self.confidence_min = self.get_parameter(
+            'confidence_min').get_parameter_value().double_value
+        self.get_logger().info(
+            f'The parameter confidence_min is set to: [{self.confidence_min}]')
+
+        self.declare_parameter('metrics_file', '')
+        self.metrics_file = self.get_parameter(
+            'metrics_file').get_parameter_value().string_value
+        if self.metrics_file:
+            self.get_logger().info(
+                f'The parameter metrics_file is set to: [{self.metrics_file}]')
 
     def image_callback(self, image_msg: Image) -> None:
         """Publishes the image with the detections.
@@ -183,33 +232,63 @@ class DepthAnythingROS(Node):
 
         # Perform inference
         depth = self.model.infer_image(self.current_image)
+        if self.device.startswith('cuda') and torch.cuda.is_available():
+            torch.cuda.synchronize()
 
         # Invert depth valies and clip to max depth
         depth = np.clip(depth, 0, self.max_depth)
         depth = depth.astype(np.float32)
+        confidence = compute_depth_confidence(
+            depth,
+            max_depth=self.max_depth,
+            prev_depth=self.prev_depth,
+            gradient_alpha=self.confidence_gradient_alpha,
+            temporal_alpha=self.confidence_temporal_alpha,
+            min_confidence=self.confidence_min,
+        )
+        self.prev_depth = depth.copy()
 
         end_time = time.time()
         execution_time = end_time - start_time
         self.get_logger().debug(f"Depth estimation took: {execution_time*1000:.1f} ms")
+        if self.metrics_writer is not None:
+            stamp = image_msg.header.stamp.sec + image_msg.header.stamp.nanosec * 1e-9
+            self.metrics_writer.writerow([
+                f'{stamp:.9f}', image_msg.width, image_msg.height, self.encoder,
+                self.device, self.max_depth, f'{execution_time * 1000.0:.3f}',
+                f'{float(np.mean(confidence)):.6f}', f'{float(np.min(confidence)):.6f}'
+            ])
+            self.metrics_file_handle.flush()
 
         # Convert OpenCV Images to ROS Image and publish it
         try:
             ros_image = self.bridge.cv2_to_imgmsg(depth, "32FC1", image_msg.header)
             self.depth_image_pub.publish(ros_image)
+            confidence_image = self.bridge.cv2_to_imgmsg(confidence, "32FC1", image_msg.header)
+            self.confidence_image_pub.publish(confidence_image)
         except CvBridgeError as e:
             print(e)
 
 
 def main(args=None):
     rclpy.init(args=args)
-    node = DepthAnythingROS()
-    rclpy.spin(node)
+    node = None
+    try:
+        node = DepthAnythingROS()
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if node is not None and node.metrics_file_handle is not None:
+            node.metrics_file_handle.close()
 
-    # Destroy the node explicitly
-    # (optional - otherwise it will be done automatically
-    # when the garbage collector destroys the node object)
-    node.destroy_node()
-    rclpy.shutdown()
+        # Destroy the node explicitly
+        # (optional - otherwise it will be done automatically
+        # when the garbage collector destroys the node object)
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

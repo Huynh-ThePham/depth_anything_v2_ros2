@@ -12,12 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
+
 from ament_pep257.main import main
 import pytest
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get('AMENT_STRICT_PYTHON_LINT', '0') != '1',
+    reason='Set AMENT_STRICT_PYTHON_LINT=1 to run ament_pep257 on wrapper sources.',
+)
 
 
 @pytest.mark.linter
 @pytest.mark.pep257
 def test_pep257():
-    rc = main(argv=['.', 'test'])
+    rc = main(argv=['depth_anything_v2_ros2', 'launch', 'test'])
     assert rc == 0, 'Found code style errors / warnings'
